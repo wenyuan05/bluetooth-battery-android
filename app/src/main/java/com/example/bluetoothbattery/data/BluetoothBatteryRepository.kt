@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -20,6 +21,10 @@ import com.example.bluetoothbattery.model.BatterySource
 import com.example.bluetoothbattery.model.BatteryUtils
 import com.example.bluetoothbattery.model.BluetoothDeviceBattery
 import com.example.bluetoothbattery.model.DeviceCategory
+import com.example.bluetoothbattery.model.GattCharacteristicInfo
+import com.example.bluetoothbattery.model.GattInspectionResult
+import com.example.bluetoothbattery.model.GattServiceInfo
+import com.example.bluetoothbattery.model.KnownGattUuids
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -299,6 +304,269 @@ class BluetoothBatteryRepository(private val context: Context) {
                 }
             }
         }
+
+    /**
+     * Connects to a Bluetooth device over BLE GATT, enumerates all GATT services and
+     * characteristics, reads up to [maxReadableChars] readable characteristics sequentially,
+     * and returns a complete diagnostic snapshot.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun inspectGattServices(
+        address: String,
+        deviceName: String,
+        timeoutMs: Long = 12_000L,
+        maxReadableChars: Int = 24
+    ): GattInspectionResult = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        if (!hasBluetoothPermission()) {
+            return@withContext GattInspectionResult(
+                deviceName = deviceName,
+                deviceAddress = address,
+                connected = false,
+                statusMessage = "缺少蓝牙连接权限",
+                services = emptyList(),
+                elapsedMs = System.currentTimeMillis() - startMs
+            )
+        }
+        if (!isBluetoothEnabled()) {
+            return@withContext GattInspectionResult(
+                deviceName = deviceName,
+                deviceAddress = address,
+                connected = false,
+                statusMessage = "蓝牙未开启",
+                services = emptyList(),
+                elapsedMs = System.currentTimeMillis() - startMs
+            )
+        }
+        val device = runCatching { bluetoothAdapter?.getRemoteDevice(address) }.getOrNull()
+            ?: return@withContext GattInspectionResult(
+                deviceName = deviceName,
+                deviceAddress = address,
+                connected = false,
+                statusMessage = "无法获取目标蓝牙设备对象",
+                services = emptyList(),
+                elapsedMs = System.currentTimeMillis() - startMs
+            )
+
+        val discoveredServices = mutableListOf<BluetoothGattService>()
+        val charValues = mutableMapOf<String, ByteArray>()
+        val charErrors = mutableMapOf<String, String>()
+        var connected = false
+        var finalStatus = "连接超时（设备可能处于休眠或不支持 BLE GATT）"
+
+        fun charKey(service: BluetoothGattService, ch: BluetoothGattCharacteristic): String =
+            "${service.uuid}:${service.instanceId}:${ch.uuid}:${ch.instanceId}"
+
+        fun buildSnapshot(statusMsg: String): GattInspectionResult {
+            val mapped = discoveredServices.map { service ->
+                val chars = service.characteristics.orEmpty().map { ch ->
+                    val key = charKey(service, ch)
+                    GattCharacteristicInfo(
+                        uuid = ch.uuid.toString(),
+                        name = KnownGattUuids.characteristicName(ch.uuid),
+                        properties = ch.properties,
+                        rawBytes = charValues[key],
+                        readError = charErrors[key]
+                    )
+                }
+                GattServiceInfo(
+                    uuid = service.uuid.toString(),
+                    name = KnownGattUuids.serviceName(service.uuid),
+                    isPrimary = service.type == BluetoothGattService.SERVICE_TYPE_PRIMARY,
+                    characteristics = chars
+                )
+            }
+            return GattInspectionResult(
+                deviceName = deviceName,
+                deviceAddress = address,
+                connected = connected,
+                statusMessage = statusMsg,
+                services = mapped,
+                elapsedMs = System.currentTimeMillis() - startMs
+            )
+        }
+
+        val completedResult = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<GattInspectionResult> { cont ->
+                var gattRef: BluetoothGatt? = null
+                val readQueue = ArrayDeque<Pair<BluetoothGattService, BluetoothGattCharacteristic>>()
+                var currentItem: Pair<BluetoothGattService, BluetoothGattCharacteristic>? = null
+
+                fun finish(statusMsg: String) {
+                    finalStatus = statusMsg
+                    runCatching {
+                        gattRef?.disconnect()
+                        gattRef?.close()
+                    }
+                    gattRef = null
+                    if (cont.isActive) {
+                        cont.resume(buildSnapshot(statusMsg))
+                    }
+                }
+
+                fun readNext(gatt: BluetoothGatt) {
+                    while (readQueue.isNotEmpty()) {
+                        val next = readQueue.removeFirst()
+                        currentItem = next
+                        val initiated = runCatching { gatt.readCharacteristic(next.second) }
+                            .getOrDefault(false)
+                        if (initiated) {
+                            return
+                        } else {
+                            charErrors[charKey(next.first, next.second)] = "系统未允许读取"
+                        }
+                    }
+                    currentItem = null
+                    finish("扫描完成")
+                }
+
+                val callback = object : BluetoothGattCallback() {
+                    override fun onConnectionStateChange(
+                        gatt: BluetoothGatt,
+                        status: Int,
+                        newState: Int
+                    ) {
+                        if (status == BluetoothGatt.GATT_SUCCESS &&
+                            newState == BluetoothProfile.STATE_CONNECTED
+                        ) {
+                            connected = true
+                            if (!gatt.discoverServices()) {
+                                finish("服务发现启动失败")
+                            }
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED ||
+                            status != BluetoothGatt.GATT_SUCCESS
+                        ) {
+                            val msg = if (connected && discoveredServices.isNotEmpty()) {
+                                "读取中途断开（已保留已获取数据，状态码 $status）"
+                            } else {
+                                "BLE 连接失败（GATT 状态码 $status，设备可能休眠或仅支持经典蓝牙）"
+                            }
+                            finish(msg)
+                        }
+                    }
+
+                    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finish("服务发现失败（状态码 $status）")
+                            return
+                        }
+                        discoveredServices.clear()
+                        discoveredServices.addAll(gatt.services.orEmpty())
+
+                        // Prioritize Battery, Device Info, Generic Access, and vendor services
+                        val prioritized = discoveredServices.sortedBy { svc ->
+                            when (KnownGattUuids.extractShortUuid16(svc.uuid.toString())) {
+                                "180F" -> 0
+                                "180A" -> 1
+                                "1800" -> 2
+                                null -> 3 // Vendor custom services
+                                else -> 4
+                            }
+                        }
+
+                        var queued = 0
+                        for (svc in prioritized) {
+                            for (ch in svc.characteristics.orEmpty()) {
+                                val readable =
+                                    (ch.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0
+                                if (readable) {
+                                    if (queued < maxReadableChars) {
+                                        readQueue.addLast(svc to ch)
+                                        queued++
+                                    } else {
+                                        charErrors[charKey(svc, ch)] = "超出单次自动读取上限"
+                                    }
+                                }
+                            }
+                        }
+
+                        if (readQueue.isEmpty()) {
+                            finish("扫描完成（无可读特征值）")
+                        } else {
+                            readNext(gatt)
+                        }
+                    }
+
+                    private fun handleReadResult(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        value: ByteArray?,
+                        status: Int
+                    ) {
+                        val item = currentItem
+                        val key = if (item != null && item.second.uuid == characteristic.uuid) {
+                            charKey(item.first, item.second)
+                        } else {
+                            discoveredServices.firstNotNullOfOrNull { svc ->
+                                svc.characteristics.orEmpty()
+                                    .firstOrNull { it.uuid == characteristic.uuid && it.instanceId == characteristic.instanceId }
+                                    ?.let { charKey(svc, it) }
+                            }
+                        }
+
+                        if (key != null) {
+                            if (status == BluetoothGatt.GATT_SUCCESS) {
+                                charValues[key] = value ?: ByteArray(0)
+                            } else {
+                                charErrors[key] = "读取失败 (GATT $status)"
+                            }
+                        }
+                        readNext(gatt)
+                    }
+
+                    @Suppress("DEPRECATION")
+                    @Deprecated("Deprecated in API 33")
+                    override fun onCharacteristicRead(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        status: Int
+                    ) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            handleReadResult(gatt, characteristic, characteristic.value, status)
+                        }
+                    }
+
+                    override fun onCharacteristicRead(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        value: ByteArray,
+                        status: Int
+                    ) {
+                        handleReadResult(gatt, characteristic, value, status)
+                    }
+                }
+
+                gattRef = runCatching {
+                    device.connectGatt(
+                        context,
+                        false,
+                        callback,
+                        BluetoothDevice.TRANSPORT_LE
+                    )
+                }.getOrNull()
+
+                if (gattRef == null) {
+                    finish("无法建立 BLE GATT 连接")
+                }
+
+                cont.invokeOnCancellation {
+                    runCatching {
+                        gattRef?.disconnect()
+                        gattRef?.close()
+                    }
+                    gattRef = null
+                }
+            }
+        }
+
+        completedResult ?: buildSnapshot(
+            if (discoveredServices.isNotEmpty()) {
+                "读取超时（已保留已发现的 ${discoveredServices.size} 个服务）"
+            } else {
+                finalStatus
+            }
+        )
+    }
 
     @SuppressLint("MissingPermission")
     private suspend fun queryConnectedProfileDevices(

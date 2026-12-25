@@ -75,6 +75,7 @@ fun MainScreen(
     onRefresh: () -> Unit,
     onToggleConnectedOnly: (Boolean) -> Unit,
     onProbeBle: (String) -> Unit,
+    onInspectGatt: (BluetoothDeviceBattery) -> Unit,
     onRequestPermission: () -> Unit,
     onEnableBluetooth: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
@@ -172,6 +173,7 @@ fun MainScreen(
                         uiState = uiState,
                         onToggleConnectedOnly = onToggleConnectedOnly,
                         onProbeBle = onProbeBle,
+                        onInspectGatt = onInspectGatt,
                         onOpenBluetoothSettings = onOpenBluetoothSettings
                     )
                 }
@@ -185,6 +187,7 @@ private fun DeviceListContent(
     uiState: BluetoothBatteryUiState,
     onToggleConnectedOnly: (Boolean) -> Unit,
     onProbeBle: (String) -> Unit,
+    onInspectGatt: (BluetoothDeviceBattery) -> Unit,
     onOpenBluetoothSettings: () -> Unit
 ) {
     LazyColumn(
@@ -277,7 +280,8 @@ private fun DeviceListContent(
             ) { device ->
                 DeviceBatteryCard(
                     device = device,
-                    onProbeBle = { onProbeBle(device.address) }
+                    onProbeBle = { onProbeBle(device.address) },
+                    onInspectGatt = { onInspectGatt(device) }
                 )
             }
         }
@@ -357,7 +361,8 @@ private fun SummaryCard(
 @Composable
 private fun DeviceBatteryCard(
     device: BluetoothDeviceBattery,
-    onProbeBle: () -> Unit
+    onProbeBle: () -> Unit,
+    onInspectGatt: () -> Unit
 ) {
     val batteryColor = batteryLevelColor(device.batteryLevel)
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
@@ -464,24 +469,36 @@ private fun DeviceBatteryCard(
                 Text(
                     text = "${device.batterySource.label} · 更新于 ${timeFormatter.format(Date(device.lastUpdatedMillis))}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
 
-                AnimatedVisibility(visible = device.isConnected) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
-                        onClick = onProbeBle,
-                        enabled = !device.isProbingBle,
+                        onClick = onInspectGatt,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        if (device.isProbingBle) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("探测中", style = MaterialTheme.typography.labelMedium)
-                        } else {
-                            Text("BLE 探测", style = MaterialTheme.typography.labelMedium)
+                        Text("GATT 诊断", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    AnimatedVisibility(visible = device.isConnected) {
+                        TextButton(
+                            onClick = onProbeBle,
+                            enabled = !device.isProbingBle,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            if (device.isProbingBle) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("探测中", style = MaterialTheme.typography.labelMedium)
+                            } else {
+                                Text("BLE 探测", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }

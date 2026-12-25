@@ -15,6 +15,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.example.bluetoothbattery.ui.BluetoothBatteryViewModel
+import com.example.bluetoothbattery.ui.GattDiagnosticScreen
 import com.example.bluetoothbattery.ui.MainScreen
 import com.example.bluetoothbattery.ui.theme.BluetoothBatteryTheme
 
@@ -41,32 +42,45 @@ class MainActivity : ComponentActivity() {
         setContent {
             BluetoothBatteryTheme {
                 val uiState by viewModel.uiState.collectAsState()
-                MainScreen(
-                    uiState = uiState,
-                    onRefresh = { viewModel.refresh() },
-                    onToggleConnectedOnly = { viewModel.toggleConnectedOnly(it) },
-                    onProbeBle = { viewModel.probeBleBattery(it) },
-                    onRequestPermission = { requestBluetoothPermissions() },
-                    onEnableBluetooth = { requestEnableBluetooth() },
-                    onOpenBluetoothSettings = {
-                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                    },
-                    onOpenAppSettings = {
-                        val intent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", packageName, null)
-                        )
-                        startActivity(intent)
-                    },
-                    onClearStatusMessage = { viewModel.clearStatusMessage() }
-                )
+                val diagnosticState = uiState.diagnostic
+
+                if (diagnosticState != null) {
+                    GattDiagnosticScreen(
+                        state = diagnosticState,
+                        onBack = { viewModel.closeDiagnostic() },
+                        onRescan = { viewModel.rescanDiagnostic() }
+                    )
+                } else {
+                    MainScreen(
+                        uiState = uiState,
+                        onRefresh = { viewModel.refresh() },
+                        onToggleConnectedOnly = { viewModel.toggleConnectedOnly(it) },
+                        onProbeBle = { viewModel.probeBleBattery(it) },
+                        onInspectGatt = { viewModel.openDiagnostic(it) },
+                        onRequestPermission = { requestBluetoothPermissions() },
+                        onEnableBluetooth = { requestEnableBluetooth() },
+                        onOpenBluetoothSettings = {
+                            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        },
+                        onOpenAppSettings = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", packageName, null)
+                            )
+                            startActivity(intent)
+                        },
+                        onClearStatusMessage = { viewModel.clearStatusMessage() }
+                    )
+                }
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        viewModel.refresh(autoProbeBle = false)
+        if (viewModel.uiState.value.diagnostic == null) {
+            viewModel.refresh(autoProbeBle = false)
+        }
     }
 
     private fun requestBluetoothPermissions() {
