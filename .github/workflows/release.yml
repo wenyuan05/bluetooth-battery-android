@@ -27,19 +27,36 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Run unit tests and build Debug APK
-        run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - name: Generate Release Signing Keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/release.jks" \
+            -alias release \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass bluetoothbattery -keypass bluetoothbattery \
+            -dname "CN=BluetoothBattery, OU=App, O=BluetoothBattery, L=Unknown, ST=Unknown, C=CN"
 
-      - name: Rename APK
+      - name: Run unit tests and build Release APK
+        env:
+          RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
+          RELEASE_STORE_PASSWORD: bluetoothbattery
+          RELEASE_KEY_ALIAS: release
+          RELEASE_KEY_PASSWORD: bluetoothbattery
+        run: gradle testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Rename and verify APK
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          cp app/build/outputs/apk/debug/app-debug.apk "bluetooth-battery-${TAG}-debug.apk"
+          APK_NAME="bluetooth-battery-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          ls -lh "$APK_NAME"
+          sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: bluetooth-battery-apk
-          path: bluetooth-battery-*-debug.apk
+          path: bluetooth-battery-*.apk
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -47,10 +64,12 @@ jobs:
         with:
           name: "${{ github.ref_name }} 蓝牙电量"
           body: |
-            安卓「蓝牙电量」安装包（Debug 签名，支持 Android 8.0–15）。
+            安卓「蓝牙电量」Release 签名安装包（支持 Android 8.0–15，兼容安卓 13 平板/手机）。
 
-            ### 功能亮点
-            - 支持通过系统蓝牙协议、实时电量广播及 BLE GATT Battery Service (`0x180F`) 读取已连接蓝牙设备电量
-            - 自动识别音频、键鼠外设、穿戴等设备分类，支持「仅已连接 / 全部已配对」筛选
-            - Material 3 界面，支持 Android 12+ 动态取色、深浅色主题与低电量（≤ 20%）提醒
-          files: bluetooth-battery-*-debug.apk
+            ### 更新说明
+            - 切换为 Release 正式构建并开启 R8 压缩与资源裁剪，安装包体积大幅缩小
+            - 启用 APK v1 + v2 + v3 全版本签名方案，并将 `compileSdk` / `targetSdk` 调整为 34，提升安卓 13 及各品牌平板兼容性
+            - 附带 `.sha256` 校验文件，便于核对下载完整性
+          files: |
+            bluetooth-battery-*.apk
+            bluetooth-battery-*.apk.sha256
