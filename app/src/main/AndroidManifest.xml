@@ -12,6 +12,10 @@
     <!-- Android 12+ (API 31+) 连接已配对/已连接设备所需权限 -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- 检测当前 Wi-Fi 是否为 2.4GHz（用于蓝牙鼠标同频干扰诊断，无需运行时弹窗） -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
     <uses-feature
         android:name="android.hardware.bluetooth"
         android:required="false" />

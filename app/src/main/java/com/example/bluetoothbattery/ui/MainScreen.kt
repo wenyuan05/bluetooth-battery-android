@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,6 +77,7 @@ fun MainScreen(
     onToggleConnectedOnly: (Boolean) -> Unit,
     onProbeBle: (String) -> Unit,
     onInspectGatt: (BluetoothDeviceBattery) -> Unit,
+    onOpenMouseLagTest: (BluetoothDeviceBattery?) -> Unit,
     onRequestPermission: () -> Unit,
     onEnableBluetooth: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
@@ -100,6 +102,12 @@ fun MainScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = { onOpenMouseLagTest(null) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = "鼠标卡顿检测"
+                        )
+                    }
                     IconButton(onClick = onOpenBluetoothSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
@@ -174,6 +182,7 @@ fun MainScreen(
                         onToggleConnectedOnly = onToggleConnectedOnly,
                         onProbeBle = onProbeBle,
                         onInspectGatt = onInspectGatt,
+                        onOpenMouseLagTest = onOpenMouseLagTest,
                         onOpenBluetoothSettings = onOpenBluetoothSettings
                     )
                 }
@@ -188,6 +197,7 @@ private fun DeviceListContent(
     onToggleConnectedOnly: (Boolean) -> Unit,
     onProbeBle: (String) -> Unit,
     onInspectGatt: (BluetoothDeviceBattery) -> Unit,
+    onOpenMouseLagTest: (BluetoothDeviceBattery?) -> Unit,
     onOpenBluetoothSettings: () -> Unit
 ) {
     LazyColumn(
@@ -219,6 +229,19 @@ private fun DeviceListContent(
                     onClick = { onToggleConnectedOnly(false) },
                     label = { Text("全部已配对 (${uiState.allDevices.size})") }
                 )
+                Spacer(modifier = Modifier.weight(1f))
+                OutlinedButton(
+                    onClick = { onOpenMouseLagTest(null) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("卡顿检测", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
 

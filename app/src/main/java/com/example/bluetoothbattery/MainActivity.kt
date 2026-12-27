@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import com.example.bluetoothbattery.ui.BluetoothBatteryViewModel
 import com.example.bluetoothbattery.ui.GattDiagnosticScreen
 import com.example.bluetoothbattery.ui.MainScreen
+import com.example.bluetoothbattery.ui.MouseLagScreen
 import com.example.bluetoothbattery.ui.theme.BluetoothBatteryTheme
 
 class MainActivity : ComponentActivity() {
@@ -43,34 +44,54 @@ class MainActivity : ComponentActivity() {
             BluetoothBatteryTheme {
                 val uiState by viewModel.uiState.collectAsState()
                 val diagnosticState = uiState.diagnostic
+                val mouseLagState = uiState.mouseLag
 
-                if (diagnosticState != null) {
-                    GattDiagnosticScreen(
-                        state = diagnosticState,
-                        onBack = { viewModel.closeDiagnostic() },
-                        onRescan = { viewModel.rescanDiagnostic() }
-                    )
-                } else {
-                    MainScreen(
-                        uiState = uiState,
-                        onRefresh = { viewModel.refresh() },
-                        onToggleConnectedOnly = { viewModel.toggleConnectedOnly(it) },
-                        onProbeBle = { viewModel.probeBleBattery(it) },
-                        onInspectGatt = { viewModel.openDiagnostic(it) },
-                        onRequestPermission = { requestBluetoothPermissions() },
-                        onEnableBluetooth = { requestEnableBluetooth() },
-                        onOpenBluetoothSettings = {
-                            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                        },
-                        onOpenAppSettings = {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", packageName, null)
-                            )
-                            startActivity(intent)
-                        },
-                        onClearStatusMessage = { viewModel.clearStatusMessage() }
-                    )
+                when {
+                    mouseLagState != null -> {
+                        MouseLagScreen(
+                            state = mouseLagState,
+                            availableDevices = uiState.allDevices,
+                            onBack = { viewModel.closeMouseLagTest() },
+                            onSelectDevice = { viewModel.selectMouseLagDevice(it) },
+                            onPointerMove = { timeMs, isMouse, hist ->
+                                viewModel.recordPointerMove(timeMs, isMouse, hist)
+                            },
+                            onResetMetrics = { viewModel.resetMouseLagMetrics() },
+                            onToggleBleMonitor = { viewModel.toggleBleLinkMonitor() }
+                        )
+                    }
+
+                    diagnosticState != null -> {
+                        GattDiagnosticScreen(
+                            state = diagnosticState,
+                            onBack = { viewModel.closeDiagnostic() },
+                            onRescan = { viewModel.rescanDiagnostic() }
+                        )
+                    }
+
+                    else -> {
+                        MainScreen(
+                            uiState = uiState,
+                            onRefresh = { viewModel.refresh() },
+                            onToggleConnectedOnly = { viewModel.toggleConnectedOnly(it) },
+                            onProbeBle = { viewModel.probeBleBattery(it) },
+                            onInspectGatt = { viewModel.openDiagnostic(it) },
+                            onOpenMouseLagTest = { viewModel.openMouseLagTest(it) },
+                            onRequestPermission = { requestBluetoothPermissions() },
+                            onEnableBluetooth = { requestEnableBluetooth() },
+                            onOpenBluetoothSettings = {
+                                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                            },
+                            onOpenAppSettings = {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", packageName, null)
+                                )
+                                startActivity(intent)
+                            },
+                            onClearStatusMessage = { viewModel.clearStatusMessage() }
+                        )
+                    }
                 }
             }
         }
@@ -78,7 +99,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (viewModel.uiState.value.diagnostic == null) {
+        val state = viewModel.uiState.value
+        if (state.diagnostic == null && state.mouseLag == null) {
             viewModel.refresh(autoProbeBle = false)
         }
     }

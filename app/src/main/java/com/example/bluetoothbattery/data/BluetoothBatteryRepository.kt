@@ -15,10 +15,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.example.bluetoothbattery.model.BatterySource
 import com.example.bluetoothbattery.model.BatteryUtils
+import com.example.bluetoothbattery.model.BleLinkSample
 import com.example.bluetoothbattery.model.BluetoothDeviceBattery
 import com.example.bluetoothbattery.model.DeviceCategory
 import com.example.bluetoothbattery.model.GattCharacteristicInfo
@@ -27,8 +33,11 @@ import com.example.bluetoothbattery.model.GattServiceInfo
 import com.example.bluetoothbattery.model.KnownGattUuids
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -566,6 +575,191 @@ class BluetoothBatteryRepository(private val context: Context) {
                 finalStatus
             }
         )
+    }
+
+    /**
+     * Reads the current Wi-Fi link frequency in MHz (e.g. 2437 for 2.4GHz, 5180 for 5GHz)
+     * without requesting runtime location permissions. Returns null if unavailable.
+     */
+    fun getWifiFrequencyMhz(): Int? {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cm != null) {
+                val activeNetwork = cm.activeNetwork
+                val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                val wifiInfo = caps?.transportInfo as? WifiInfo
+                val freq = wifiInfo?.frequency ?: -1
+                if (freq > 0) return@runCatching freq
+            }
+            @Suppress("DEPRECATION")
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val legacyFreq = wm?.connectionInfo?.frequency ?: -1
+            legacyFreq.takeIf { it > 0 }
+        }.getOrNull()
+    }
+
+    /**
+     * Continuously samples BLE RSSI (dBm) and round-trip latency (ms) via `readRemoteRssi()`
+     * until the returned Flow is cancelled.
+     */
+    @SuppressLint("MissingPermission")
+    fun observeBleLinkQuality(
+        address: String,
+        intervalMs: Long = 500L
+    ): Flow<BleLinkSample> = callbackFlow {
+        if (!hasBluetoothPermission() || !isBluetoothEnabled()) {
+            trySend(
+                BleLinkSample(
+                    timestampMillis = System.currentTimeMillis(),
+                    rssiDbm = null,
+                    rttMs = null,
+                    isConnected = false,
+                    statusText = "缺少蓝牙权限或蓝牙未开启"
+                )
+            )
+            close()
+            return@callbackFlow
+        }
+
+        val device = runCatching { bluetoothAdapter?.getRemoteDevice(address) }.getOrNull()
+        if (device == null) {
+            trySend(
+                BleLinkSample(
+                    timestampMillis = System.currentTimeMillis(),
+                    rssiDbm = null,
+                    rttMs = null,
+                    isConnected = false,
+                    statusText = "无法获取目标设备"
+                )
+            )
+            close()
+            return@callbackFlow
+        }
+
+        var gattRef: BluetoothGatt? = null
+        val isConnected = java.util.concurrent.atomic.AtomicBoolean(false)
+        val inFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+        val reqSentAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+        val callback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(
+                gatt: BluetoothGatt,
+                status: Int,
+                newState: Int
+            ) {
+                if (status == BluetoothGatt.GATT_SUCCESS &&
+                    newState == BluetoothProfile.STATE_CONNECTED
+                ) {
+                    isConnected.set(true)
+                    inFlight.set(false)
+                    trySend(
+                        BleLinkSample(
+                            timestampMillis = System.currentTimeMillis(),
+                            rssiDbm = null,
+                            rttMs = null,
+                            isConnected = true,
+                            statusText = "BLE 已连接，正在持续采样 RSSI / RTT..."
+                        )
+                    )
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED ||
+                    status != BluetoothGatt.GATT_SUCCESS
+                ) {
+                    isConnected.set(false)
+                    inFlight.set(false)
+                    trySend(
+                        BleLinkSample(
+                            timestampMillis = System.currentTimeMillis(),
+                            rssiDbm = null,
+                            rttMs = null,
+                            isConnected = false,
+                            statusText = "BLE 链路断开（状态码 $status）"
+                        )
+                    )
+                }
+            }
+
+            override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val sent = reqSentAtMs.get()
+                val rtt = if (sent > 0L) (nowElapsed - sent).coerceAtLeast(1L) else null
+                inFlight.set(false)
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    trySend(
+                        BleLinkSample(
+                            timestampMillis = System.currentTimeMillis(),
+                            rssiDbm = rssi,
+                            rttMs = rtt,
+                            isConnected = true,
+                            statusText = "采样正常"
+                        )
+                    )
+                } else {
+                    trySend(
+                        BleLinkSample(
+                            timestampMillis = System.currentTimeMillis(),
+                            rssiDbm = null,
+                            rttMs = rtt,
+                            isConnected = isConnected.get(),
+                            statusText = "RSSI 读取失败 (GATT $status)"
+                        )
+                    )
+                }
+            }
+        }
+
+        trySend(
+            BleLinkSample(
+                timestampMillis = System.currentTimeMillis(),
+                rssiDbm = null,
+                rttMs = null,
+                isConnected = false,
+                statusText = "正在连接 BLE 链路（请晃动鼠标保持唤醒）..."
+            )
+        )
+
+        gattRef = runCatching {
+            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        }.getOrNull()
+
+        if (gattRef == null) {
+            trySend(
+                BleLinkSample(
+                    timestampMillis = System.currentTimeMillis(),
+                    rssiDbm = null,
+                    rttMs = null,
+                    isConnected = false,
+                    statusText = "无法发起 BLE GATT 连接"
+                )
+            )
+            close()
+            return@callbackFlow
+        }
+
+        val poller = launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(intervalMs)
+                val gatt = gattRef ?: break
+                if (!isConnected.get()) continue
+                val elapsedSinceSent = SystemClock.elapsedRealtime() - reqSentAtMs.get()
+                if (inFlight.get() && elapsedSinceSent < 3_000L) continue
+                inFlight.set(true)
+                reqSentAtMs.set(SystemClock.elapsedRealtime())
+                val ok = runCatching { gatt.readRemoteRssi() }.getOrDefault(false)
+                if (!ok) {
+                    inFlight.set(false)
+                }
+            }
+        }
+
+        awaitClose {
+            poller.cancel()
+            runCatching {
+                gattRef?.disconnect()
+                gattRef?.close()
+            }
+            gattRef = null
+        }
     }
 
     @SuppressLint("MissingPermission")
